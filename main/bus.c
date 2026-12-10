@@ -110,12 +110,14 @@ static bool line_high(int pin)
 /* A flash or reset restarts only the C6. The PN532 and touch chip stay
  * powered, so one can be left mid-byte: holding SDA low while it waits for
  * clocks that never come, or holding SCL low while it is busy. Standard I2C
- * recovery: give a held SCL up to 500 ms, then clock SCL up to 9 times until
- * SDA is let go, then send a STOP. Returns the clocks used, or -1 if SCL
- * stayed low. */
+ * recovery: give a held SCL up to SCL_PATIENCE_MS, then clock SCL up to 9
+ * times until SDA is let go, then send a STOP. Returns the clocks used, or -1
+ * if SCL stayed low. */
+#define SCL_PATIENCE_MS 3000
+
 static int i2c_unstick(int sda, int scl)
 {
-    for (int ms = 0; !line_high(scl) && ms < 500; ms += 10) vTaskDelay(pdMS_TO_TICKS(10));
+    for (int ms = 0; !line_high(scl) && ms < SCL_PATIENCE_MS; ms += 10) vTaskDelay(pdMS_TO_TICKS(10));
     if (!line_high(scl)) return -1;
     line_high(sda);
     gpio_set_level(scl, 1);
@@ -152,7 +154,7 @@ i2c_master_bus_handle_t wids_i2c_bus(void)
     if (sda == HELD_LOW || scl == HELD_LOW) {
         const int clocks = i2c_unstick(CONFIG_WIDS_PN532_SDA, CONFIG_WIDS_PN532_SCL);
         if (clocks < 0)
-            ESP_LOGW(TAG, "i2c: SCL held LOW at boot and still low after 500 ms");
+            ESP_LOGW(TAG, "i2c: SCL held LOW at boot and still low after %d ms", SCL_PATIENCE_MS);
         else
             ESP_LOGW(TAG, "i2c: %s was held LOW at boot (a chip left mid-transfer by the reset); freed with %d clocks and a STOP",
                      sda == HELD_LOW ? "SDA" : "SCL", clocks);
@@ -176,6 +178,27 @@ i2c_master_bus_handle_t wids_i2c_bus(void)
         bus = NULL;
     }
     return bus;
+}
+
+bool wids_i2c_scl_low(void)
+{
+    return !gpio_get_level(CONFIG_WIDS_PN532_SCL);
+}
+
+/* After a failed transfer. A chip that was mid-transfer when the C6 restarted
+ * can grab SCL again on the first new transfer: wait up to SCL_PATIENCE_MS for
+ * it to let go, then reset the bus (the driver clocks SDA free and sends a
+ * STOP). True if SCL is high afterwards. */
+bool wids_i2c_recover(void)
+{
+    i2c_master_bus_handle_t bus = wids_i2c_bus();
+    if (!bus) return false;
+    int ms = 0;
+    for (; wids_i2c_scl_low() && ms < SCL_PATIENCE_MS; ms += 10) vTaskDelay(pdMS_TO_TICKS(10));
+    if (ms) ESP_LOGW(TAG, "i2c: SCL was held LOW for %s%d ms", wids_i2c_scl_low() ? "over " : "", ms);
+    if (wids_i2c_scl_low()) return false;
+    i2c_master_bus_reset(bus);
+    return true;
 }
 
 #endif

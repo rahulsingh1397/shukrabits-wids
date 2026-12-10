@@ -207,7 +207,11 @@ bool wids_display_init(void)
 
     esp_lcd_touch_handle_t tp = touch_init();
     const lvgl_port_touch_cfg_t touch_cfg = {.disp = disp, .handle = tp};
-    if (!tp) {
+    if (!tp && wids_i2c_scl_low()) {
+        ESP_LOGW(TAG, "no touch: the I2C clock (SCL, GPIO%d) is held LOW by a chip that missed the restart; "
+                      "unplug the USB cable for 3 seconds",
+                 CONFIG_WIDS_PN532_SCL);
+    } else if (!tp) {
         ESP_LOGW(TAG, "no touch chip at I2C 0x%02x: check CTP_SDA -> GPIO%d, CTP_SCL -> GPIO%d, CTP_RST -> 3.3 V",
                  ESP_LCD_TOUCH_IO_I2C_FT5x06_ADDRESS, CONFIG_WIDS_PN532_SDA, CONFIG_WIDS_PN532_SCL);
     } else if (!lvgl_port_add_touch(&touch_cfg)) {

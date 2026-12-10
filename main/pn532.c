@@ -341,6 +341,23 @@ static void reader_task(void *arg)
 
 #endif /* CONFIG_WIDS_PN532_READ */
 
+/* GetFirmwareVersion, up to 3 tries: the first transfer may only wake it. */
+static const char *ask_firmware(uint8_t fw[MAX_DATA], size_t *n)
+{
+    const char *why = NULL;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        why = pn532_call(CMD_GET_FIRMWARE_VERSION, NULL, 0, fw, n, 500);
+        if (!why && *n < 4) {
+            why = "short firmware reply";
+        }
+        if (!why) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return why;
+}
+
 /* Only our device goes: the bus stays for the display's touch chip (bus.c). */
 static void release(esp_log_level_t prev)
 {
@@ -374,16 +391,18 @@ void wids_pn532_start(void)
 
     uint8_t fw[MAX_DATA];
     size_t n = 0;
-    const char *why = NULL;
-    for (int attempt = 0; attempt < 3; attempt++) { /* the first transfer may only wake it */
-        why = pn532_call(CMD_GET_FIRMWARE_VERSION, NULL, 0, fw, &n, 500);
-        if (!why && n < 4) {
-            why = "short firmware reply";
-        }
-        if (!why) {
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(100));
+    const char *why = ask_firmware(fw, &n);
+    if (why && wids_i2c_recover()) { /* it may have grabbed the clock after a restart */
+        ESP_LOGW(TAG, "PN532 did not answer (%s); I2C bus reset, asking again", why);
+        why = ask_firmware(fw, &n);
+    }
+    if (why && wids_i2c_scl_low()) {
+        ESP_LOGW(TAG, "PN532 not found: the I2C clock (SCL, GPIO%d) is held LOW, usually by a chip that was "
+                      "mid-transfer when the C6 restarted. Unplug the USB cable for 3 seconds to power it off.",
+                 CONFIG_WIDS_PN532_SCL);
+        wids_ui_nfc_status("I2C stuck: unplug USB 3 s");
+        release(prev);
+        return;
     }
     if (why) {
         ESP_LOGW(TAG, "PN532 not found on SDA=GPIO%d SCL=GPIO%d: %s. Check wiring, 3V3 power and the "

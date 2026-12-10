@@ -103,6 +103,8 @@ static inline bool wids_zb_listening(void) { return false; }
 #endif
 esp_err_t wids_spi_bus_init(void);
 i2c_master_bus_handle_t wids_i2c_bus(void); /* NULL if the bus could not be made */
+bool wids_i2c_scl_low(void);  /* a chip is holding the I2C clock down */
+bool wids_i2c_recover(void);  /* wait for SCL, reset the bus; true if SCL is free */
 
 /* sdlog.c: alerts, networks (WiGLE CSV, with a GPS fix) and alert frames
  * (pcap) on the display's micro SD card. Writes only; no card is fine. */
