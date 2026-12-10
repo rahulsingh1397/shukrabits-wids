@@ -1,0 +1,367 @@
+menu "C6 WIDS node"
+
+    config WIDS_COUNTRY
+        string "Regulatory country code"
+        default "US"
+        help
+            Two-letter country code passed to esp_wifi_set_country_code().
+            Decides which 2.4 GHz channels the radio may tune to (US: 1-11).
+
+    config WIDS_HOP
+        bool "Hop across channels"
+        default y
+        help
+            On: cycle through WIDS_CHANNELS, one dwell each.
+            Off: park on WIDS_FIXED_CHANNEL (best sensitivity for one network).
+
+    config WIDS_CHANNELS
+        string "Channel list for hopping (comma separated)"
+        depends on WIDS_HOP
+        default "1,6,11,2,7,3,8,4,9,5,10"
+        help
+            Order matters a little: 1/6/11 first catches most APs sooner.
+
+    config WIDS_FIXED_CHANNEL
+        int "Channel to park on"
+        depends on !WIDS_HOP
+        range 1 13
+        default 6
+
+    config WIDS_DWELL_MS
+        int "Dwell / observation window (ms)"
+        range 50 5000
+        default 250
+        help
+            Time spent on each channel. Also the detector's window length.
+            Beacons arrive every ~102 ms, so 250 ms sees each AP ~2 times.
+
+    config WIDS_SNAPLEN
+        int "Bytes kept per frame"
+        range 64 1500
+        default 256
+        help
+            Management headers + the elements we parse fit in 256 bytes.
+            Raise it later if you log full frames to pcap.
+
+    config WIDS_QUEUE_LEN
+        int "Capture queue depth (frames)"
+        range 8 256
+        default 64
+
+    config WIDS_STATS_INTERVAL_S
+        int "Seconds between stats lines"
+        range 1 3600
+        default 10
+
+    config WIDS_JSON
+        bool "Print machine-readable WIDS {json} lines"
+        default y
+
+    menu "Detector thresholds"
+        config WIDS_WARN_FPS
+            int "Rate (unprotected kills/s) for +30"
+            default 5
+        config WIDS_CRIT_FPS
+            int "Rate (unprotected kills/s) for +50"
+            default 20
+        config WIDS_MIN_FRAMES
+            int "Minimum frames per window before rate counts"
+            default 3
+        config WIDS_SUSPECT_SCORE
+            int "Score for SUSPECT (burst event)"
+            range 1 100
+            default 40
+        config WIDS_ATTACK_SCORE
+            int "Score for ATTACK"
+            range 1 100
+            default 70
+        config WIDS_ESCALATE_WINDOWS
+            int "Consecutive suspect windows that escalate to ATTACK"
+            range 1 20
+            default 2
+        config WIDS_CLEAR_WINDOWS
+            int "Quiet windows before an alert clears"
+            range 1 50
+            default 3
+        config WIDS_SEQ_GAP
+            int "Sequence-number gap counted as anomalous"
+            range 16 4095
+            default 512
+        config WIDS_RSSI_DELTA
+            int "RSSI difference (dB) counted as anomalous"
+            range 3 60
+            default 12
+    endmenu
+
+    config WIDS_LED
+        bool "Drive the DevKitC-1 RGB LED as a status light"
+        default y
+
+    config WIDS_LED_GPIO
+        int "RGB LED GPIO"
+        depends on WIDS_LED
+        default 8
+        help
+            ESP32-C6-DevKitC-1: addressable RGB LED on GPIO8.
+
+    config WIDS_PN532
+        bool "PN532 NFC module on I2C"
+        default y
+        help
+            At boot, sends GetFirmwareVersion to I2C address 0x24 and logs
+            whether a PN532 answered. Set the module's mode switches to I2C
+            (1 ON, 2 OFF). Runs after capture starts, so it never delays it.
+
+    config WIDS_PN532_READ
+        bool "Log each tapped card (card ID, ATQA, SAK, type)"
+        depends on WIDS_PN532
+        default y
+        help
+            Polls for ISO 14443A cards (MIFARE, NTAG, DESFire, phones) and
+            logs one line per tap, plus an "NFC {json}" line when WIDS_JSON
+            is on. Reads no card memory. 125 kHz proximity cards are on a
+            different frequency and are invisible to the PN532.
+
+    config WIDS_PN532_POLL_MS
+        int "Card poll interval (ms)"
+        depends on WIDS_PN532_READ
+        range 50 2000
+        default 200
+
+    config WIDS_PN532_RAW_UID
+        bool "Also log raw card UIDs"
+        depends on WIDS_PN532_READ
+        default n
+        help
+            Off: each tap logs only a card ID, a keyed hash of the UID made
+            with a random key that never leaves this board. A card always gets
+            the same ID here, but the ID cannot be turned back into the UID.
+            On: the UID is logged too. Many door and locker systems accept a
+            card on its UID alone, so a log with raw UIDs can be used to copy
+            those cards. Turn on only to read your own cards, then turn off.
+
+    config WIDS_PN532_SDA
+        int "I2C SDA GPIO (PN532 TXD/SDA pin, display CTP_SDA)"
+        depends on WIDS_PN532 || WIDS_DISPLAY
+        range 0 30
+        default 6
+
+    config WIDS_PN532_SCL
+        int "I2C SCL GPIO (PN532 RXD/SCL pin, display CTP_SCL)"
+        depends on WIDS_PN532 || WIDS_DISPLAY
+        range 0 30
+        default 7
+
+    config WIDS_GPS
+        bool "GPS module on UART1 (NMEA)"
+        default y
+        help
+            Reads NMEA sentences from a GPS module (ATGM336H GPS+BDS or any
+            NMEA module) and logs fix status every stats interval. Only
+            listens; nothing is sent to the module. Power it from 5V.
+
+    config WIDS_GPS_RX
+        int "ESP32 RX GPIO (wire from the GPS TX pin)"
+        depends on WIDS_GPS
+        range 0 30
+        default 20
+
+    config WIDS_GPS_TX
+        int "ESP32 TX GPIO (wire to the GPS RX pin)"
+        depends on WIDS_GPS
+        range 0 30
+        default 3
+
+    config WIDS_GPS_BAUD
+        int "GPS baud rate"
+        depends on WIDS_GPS
+        default 9600
+        help
+            ATGM336H modules ship at 9600.
+
+    config WIDS_RADIO_CHECK
+        bool "Wiring check for an NRF24 and a CC1101 on SPI"
+        default y
+        help
+            Every stats interval, reads and writes back one configuration
+            register on each radio and logs whether it answered. The NRF24's
+            CE pin is held low and the CC1101 gets no command strobes, so
+            neither radio transmits. Both radios need 3.3 V, never 5V.
+
+    config WIDS_SPI_SCK
+        int "SPI SCK GPIO (shared)"
+        depends on WIDS_RADIO_CHECK || WIDS_DISPLAY
+        range 0 30
+        default 21
+
+    config WIDS_SPI_MOSI
+        int "SPI MOSI GPIO (shared)"
+        depends on WIDS_RADIO_CHECK || WIDS_DISPLAY
+        range 0 30
+        default 22
+
+    config WIDS_SPI_MISO
+        int "SPI MISO GPIO (shared)"
+        depends on WIDS_RADIO_CHECK || WIDS_DISPLAY
+        range 0 30
+        default 23
+
+    config WIDS_NRF24_CSN
+        int "NRF24 CSN GPIO"
+        depends on WIDS_RADIO_CHECK || WIDS_DISPLAY
+        range 0 30
+        default 11
+
+    config WIDS_NRF24_CE
+        int "NRF24 CE GPIO (held low)"
+        depends on WIDS_RADIO_CHECK || WIDS_DISPLAY
+        range 0 30
+        default 10
+
+    config WIDS_CC1101_CSN
+        int "CC1101 CSN GPIO"
+        depends on WIDS_RADIO_CHECK || WIDS_DISPLAY
+        range 0 30
+        default 1
+
+    config WIDS_BLE
+        bool "Bluetooth watcher (item trackers, pop-up spam)"
+        depends on BT_ENABLED && BT_CONTROLLER_ONLY
+        default y
+        help
+            Passive Bluetooth LE scan in short windows between Wi-Fi listening.
+            Passive means the radio never sends a scan request: it only hears
+            advertisements. Warns when a tracker that is away from its owner
+            stays with you while you move (needs a GPS fix), and on floods of
+            fake pairing pop-ups. Device addresses are kept in RAM only and are
+            never logged or shown.
+
+    config WIDS_BLE_SCAN_PCT
+        int "Share of radio time for Bluetooth, percent"
+        depends on WIDS_BLE
+        range 5 50
+        default 10
+        help
+            The C6 has one 2.4 GHz radio. Time spent hearing Bluetooth is time
+            the Wi-Fi guard does not hear, so keep this small.
+
+    config WIDS_ZB
+        bool "Zigbee/Thread watcher (only while its screen is open)"
+        depends on IEEE802154_ENABLED
+        default y
+        help
+            Listens to the 802.15.4 radio channels 11-26 that smart-home gadgets
+            use, only while its screen is open. Automatic acknowledgements are
+            switched off, so the radio never answers anything it hears.
+
+    menu "Display (MSP2834: 2.8in ILI9341V + FT6336G touch)"
+
+    config WIDS_DISPLAY
+        bool "Touchscreen UI on an SPI display"
+        default y
+        help
+            Shows alerts, nearby networks, GPS and reader status on a 240x320
+            ILI9341 display, with FT6336G touch on the PN532's I2C bus. The
+            display shares the radios' SPI pins and only receives pixels.
+            With no display wired, the SPI writes go nowhere and touch is off.
+
+    config WIDS_LCD_CS
+        int "Display LCD_CS GPIO"
+        depends on WIDS_DISPLAY
+        range 0 30
+        default 18
+
+    config WIDS_LCD_DC
+        int "Display LCD_RS (data/command) GPIO"
+        depends on WIDS_DISPLAY
+        range 0 30
+        default 19
+
+    config WIDS_LCD_BL
+        int "Display LED (backlight) GPIO"
+        depends on WIDS_DISPLAY
+        range 0 30
+        default 2
+
+    config WIDS_SD_CS
+        int "Display SD_CS GPIO (micro SD card select)"
+        depends on WIDS_DISPLAY
+        range 0 30
+        default 0
+
+    config WIDS_SD
+        bool "Log to the display's micro SD card"
+        depends on WIDS_DISPLAY
+        default y
+        help
+            alerts.csv, networks.csv (WiGLE format, only with a GPS fix, so it
+            records where you have been) and alerts.pcap (disconnect frames and
+            beacons for 30 s after each alert). Probe requests are never written.
+
+    config WIDS_UI_SNAPSHOT
+        bool "Screenshot mode (development only)"
+        depends on WIDS_DISPLAY
+        default n
+        help
+            Shows made-up demo data instead of live data, steps through every
+            screen and prints each one over serial as SNAP lines, which a PC
+            script turns into pictures. Leave it off for real use.
+
+    config WIDS_LCD_SPI_MHZ
+        int "Display SPI clock (MHz)"
+        depends on WIDS_DISPLAY
+        range 1 40
+        default 10
+        help
+            10 MHz is safe on breadboard jumpers. Raise it on a soldered
+            board for faster screen updates.
+
+    config WIDS_LCD_BRIGHTNESS
+        int "Backlight brightness (%)"
+        depends on WIDS_DISPLAY
+        range 5 100
+        default 80
+
+    config WIDS_DIM_S
+        int "Dim the screen after this many seconds without a touch (0 = never)"
+        depends on WIDS_DISPLAY
+        range 0 3600
+        default 60
+
+    config WIDS_DIM_BRIGHTNESS
+        int "Brightness while dimmed (%)"
+        depends on WIDS_DISPLAY
+        range 0 100
+        default 10
+
+    config WIDS_LCD_INVERT
+        bool "Invert colours (IPS panels usually need this)"
+        depends on WIDS_DISPLAY
+        default y
+        help
+            Flip this if the screen looks like a photo negative.
+
+    config WIDS_LCD_BGR
+        bool "Panel colour order is BGR"
+        depends on WIDS_DISPLAY
+        default y
+        help
+            Flip this if red and blue are swapped.
+
+    config WIDS_LCD_MIRROR
+        bool "Panel draws a left-right mirror image"
+        depends on WIDS_DISPLAY
+        default y
+        help
+            The 3.2" MSP3223 needs this. Flip it if text reads backwards.
+
+    config WIDS_LCD_FLIP
+        bool "Turn picture and touch upside down"
+        depends on WIDS_DISPLAY
+        default n
+        help
+            For mounting the display with its pin header at the top.
+
+    endmenu
+
+endmenu

@@ -1,0 +1,14 @@
+build/
+sdkconfig.old
+managed_components/
+test/host/test_core
+test/host/test_ble
+test/host/test_zb
+test/host/test_nmea
+test/host/pcap_replay
+test/host/pcap_replay_san
+test/host/make_fixtures
+test/host/*.pcap
+test/host/out_*.txt
+tools/__pycache__/
+logs/

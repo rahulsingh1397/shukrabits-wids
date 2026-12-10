@@ -1,0 +1,7 @@
+## Display UI libraries (fetched by idf.py on the first build).
+dependencies:
+  idf: ">=6.1"
+  lvgl/lvgl: ">=9.6,<10"  # lv_obj_set_hidden() is new in 9.6
+  espressif/esp_lvgl_port: "^2.6"
+  espressif/esp_lcd_ili9341: "^2.0"
+  espressif/esp_lcd_touch_ft5x06: "^1.0"

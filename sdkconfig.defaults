@@ -1,0 +1,52 @@
+# ESP32-C6-DevKitC-1 (ESP32-C6-WROOM-1, 8 MB flash)
+CONFIG_IDF_TARGET="esp32c6"
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
+
+# 1 ms scheduler tick so dwell times are accurate
+CONFIG_FREERTOS_HZ=1000
+
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# 4 MB app partition (partitions.csv): room for the display UI
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# Display UI (LVGL): fonts used by main/ui.c
+CONFIG_LV_FONT_MONTSERRAT_12=y
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_28=y
+CONFIG_LV_MEM_SIZE=90112
+
+# Speed: drawing code is several times faster optimised than in debug builds
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+# 20 MHz display link: twice the old 10 MHz. Drop it back if the picture speckles.
+CONFIG_WIDS_LCD_SPI_MHZ=20
+CONFIG_FATFS_LFN_HEAP=y
+
+# Bluetooth watcher (main/ble.c): the controller only, driven over raw HCI.
+# No host stack, which saves RAM; the scan is passive, so nothing is sent.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_CONTROLLER_ONLY=y
+# Scan only: no connections, advertising, pairing or Bluetooth 5 extras.
+# Trimmed buffers give back ~25 KB of RAM to the screen.
+# CONFIG_BT_LE_50_FEATURE_SUPPORT is not set
+# CONFIG_BT_LE_SECURITY_ENABLE is not set
+# CONFIG_BT_LE_SCAN_DUPL is not set
+CONFIG_BT_LE_MAX_CONNECTIONS=1
+CONFIG_BT_LE_ACL_BUF_COUNT=2
+CONFIG_BT_LE_ACL_BUF_SIZE=251
+CONFIG_BT_LE_HCI_EVT_BUF_SIZE=70
+CONFIG_BT_LE_HCI_EVT_HI_BUF_COUNT=4
+CONFIG_BT_LE_HCI_EVT_LO_BUF_COUNT=8
+CONFIG_BT_LE_MSYS_1_BLOCK_COUNT=6
+CONFIG_BT_LE_MSYS_2_BLOCK_COUNT=6
+CONFIG_BT_LE_WHITELIST_SIZE=1
+CONFIG_BT_LE_LL_RESOLV_LIST_SIZE=1
+# On the C6, code kept in IRAM comes out of the same RAM as the heap. These
+# speed up sending and power saving, which a receive-only node doesn't use.
+# The Wi-Fi RX path stays in IRAM (it is what the detector depends on).
+# CONFIG_ESP_WIFI_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_EXTRA_IRAM_OPT is not set
+# CONFIG_ESP_WIFI_SLP_IRAM_OPT is not set
+# CONFIG_PM_SLP_IRAM_OPT is not set
