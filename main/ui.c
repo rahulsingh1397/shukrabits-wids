@@ -34,8 +34,12 @@
 
 static const char *TAG = "ui";
 
-#define N_ALERTS 6 /* rows on the Alerts tab */
-#define N_APS 8    /* strongest networks on the Wi-Fi tab */
+#define N_ALERTS 6 /* alerts kept for the Alerts tab */
+#define N_APS 8    /* strongest networks kept for the Wi-Fi tab */
+/* Rows built on screen: what fits, plus the edge of the next one. Swiping
+ * refills the same rows, so a longer list costs no screen memory. */
+#define N_ALERT_ROWS 3
+#define N_AP_ROWS 4
 #define N_CHANNELS 13 /* 2.4 GHz channels 1-13 in the Wi-Fi tab's chart */
 #define N_BT_ROWS 4   /* tracker kinds on the Bluetooth screen */
 
@@ -418,10 +422,11 @@ static lv_obj_t *s_bar, *s_bar_icon, *s_bar_text, *s_beat, *s_brand, *s_netra;
 static lv_obj_t *s_page[N_TABS], *s_nav, *s_nav_title, *s_home_mood, *s_home_info;
 static int s_tab;
 static lv_obj_t *s_kchart, *s_kval, *s_warn_line, *s_alert_empty;
-static lv_obj_t *s_alert_row[N_ALERTS], *s_alert_t1[N_ALERTS], *s_alert_t2[N_ALERTS];
+static lv_obj_t *s_alert_row[N_ALERT_ROWS], *s_alert_t1[N_ALERT_ROWS], *s_alert_t2[N_ALERT_ROWS];
 static lv_chart_series_t *s_kser, *s_tser;
 static lv_obj_t *s_net_val, *s_fps_val, *s_chan[N_CHANNELS], *s_wifi_empty;
-static lv_obj_t *s_ap_row[N_APS], *s_ap_icon[N_APS], *s_ap_name[N_APS], *s_ap_tag[N_APS], *s_ap_ch[N_APS];
+static lv_obj_t *s_ap_row[N_AP_ROWS], *s_ap_icon[N_AP_ROWS], *s_ap_name[N_AP_ROWS], *s_ap_tag[N_AP_ROWS],
+    *s_ap_ch[N_AP_ROWS];
 static lv_obj_t *s_trk, *s_trk_name, *s_trk_info, *s_trk_arc, *s_trk_val, *s_trk_note, *s_trk_chart;
 static lv_obj_t *s_mine_btn, *s_mine_lbl, *s_probe_lbl;
 static bool s_trk_open;
@@ -986,8 +991,9 @@ static void show_alerts(const ui_model_t *m, int64_t now)
     else buf[0] = '\0';
     set_text(s_alert_count, buf);
     set_shown(s_alert_empty, n == 0);
-    for (int i = 0; i < N_ALERTS; i++) {
-        set_shown(s_alert_row[i], i >= s_alert_first && i < n);
+    for (int r = 0; r < N_ALERT_ROWS; r++) {
+        const int i = s_alert_first + r;
+        set_shown(s_alert_row[r], i < n);
         if (i >= n) continue;
         const ui_alert_t *a = &m->alert[i];
         fmt_age(age, sizeof age, now - a->t_us);
@@ -999,8 +1005,8 @@ static void show_alerts(const ui_model_t *m, int64_t now)
             wids_mac_fmt(a->bssid, mac);
             snprintf(name, sizeof name, "hidden %s", mac);
         }
-        set_text(s_alert_t1[i], alert_name(a));
-        set_fg(s_alert_t1[i], a->kind == WIDS_EV_ATTACK_END ? C_TEXT : alert_color(a));
+        set_text(s_alert_t1[r], alert_name(a));
+        set_fg(s_alert_t1[r], a->kind == WIDS_EV_ATTACK_END ? C_TEXT : alert_color(a));
         if (a->kind == UI_BT_FOLLOW) /* channel: minutes with you; rate: metres you moved */
             snprintf(buf, sizeof buf, "%u min with you, moved %" PRIu32 " m, %s", a->channel, a->rate, age);
         else if (a->kind == UI_BT_SPAM) /* rate: different addresses in 10 s */
@@ -1016,10 +1022,10 @@ static void show_alerts(const ui_model_t *m, int64_t now)
         else
             snprintf(buf, sizeof buf, "%s, ch %u, %s%" PRIu32 "/s, %s", name, a->channel,
                      a->kind == WIDS_EV_ATTACK_END ? "peak " : "", a->rate, age);
-        set_text(s_alert_t2[i], buf);
+        set_text(s_alert_t2[r], buf);
         const lv_color_t c = lv_color_hex(alert_color(a));
-        if (!lv_color_eq(lv_obj_get_style_border_color(s_alert_row[i], 0), c))
-            lv_obj_set_style_border_color(s_alert_row[i], c, 0);
+        if (!lv_color_eq(lv_obj_get_style_border_color(s_alert_row[r], 0), c))
+            lv_obj_set_style_border_color(s_alert_row[r], c, 0);
     }
 }
 
@@ -1053,15 +1059,16 @@ static void show_wifi(const ui_model_t *m)
     if (n > AP_PAGE) snprintf(buf, sizeof buf, "%d-%d of %d", s_ap_first + 1, LV_MIN(s_ap_first + AP_PAGE, n), n);
     else buf[0] = '\0';
     set_text(s_ap_count, buf);
-    for (int i = 0; i < N_APS; i++) {
-        set_shown(s_ap_row[i], i >= s_ap_first && i < n);
+    for (int r = 0; r < N_AP_ROWS; r++) {
+        const int i = s_ap_first + r;
+        set_shown(s_ap_row[r], i < n);
         if (i >= n) continue;
         const ui_ap_t *a = &m->top[i];
-        set_fg(s_ap_icon[i], signal_color(a->rssi));
-        set_text(s_ap_name[i], ssid_text(name, a->ssid));
-        set_shown(s_ap_tag[i], strcmp(a->sec, "OPEN") == 0); /* no password */
+        set_fg(s_ap_icon[r], signal_color(a->rssi));
+        set_text(s_ap_name[r], ssid_text(name, a->ssid));
+        set_shown(s_ap_tag[r], strcmp(a->sec, "OPEN") == 0); /* no password */
         snprintf(buf, sizeof buf, "ch %u", a->channel);
-        set_text(s_ap_ch[i], buf);
+        set_text(s_ap_ch[r], buf);
     }
     set_shown(s_wifi_empty, m->n_top == 0);
 }
@@ -1286,7 +1293,7 @@ static void on_tile(lv_event_t *e)
 
 static void on_ap(lv_event_t *e)
 {
-    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+    const int i = s_ap_first + (int)(intptr_t)lv_event_get_user_data(e); /* row -> network */
     if (i < s_view.n_top) open_tracker(&s_view.top[i]);
 }
 
@@ -1667,7 +1674,7 @@ static void build_alerts(lv_obj_t *p)
     add_label(words2, "No attacks seen", C_TEXT, F14);
     add_label(words2, "Watching every channel", C_MUTED, F12);
 
-    for (int i = 0; i < N_ALERTS; i++) {
+    for (int i = 0; i < N_ALERT_ROWS; i++) {
         lv_obj_t *r = add_card(list);
         lv_obj_set_style_radius(r, 10, 0);
         lv_obj_set_style_pad_row(r, 2, 0);
@@ -1719,7 +1726,7 @@ static void build_wifi(lv_obj_t *p)
     s_ap_count = add_heading(p, "Tap a network to follow it");
     lv_obj_t *list = add_list(p, 4);
     s_wifi_empty = add_label(list, "Listening for networks...", C_MUTED, F14);
-    for (int i = 0; i < N_APS; i++) {
+    for (int i = 0; i < N_AP_ROWS; i++) {
         lv_obj_t *r = add_flex(list, LV_FLEX_FLOW_ROW);
         lv_obj_set_size(r, LV_PCT(100), 30);
         lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -1826,6 +1833,7 @@ static void build_radios(lv_obj_t *p)
 {
     lv_obj_set_scrollable(p, true); /* only if a problem message makes it long */
     lv_obj_set_scroll_dir(p, LV_DIR_VER);
+    lv_obj_set_clickable(p, true); /* or a drag finds no page to scroll */
     lv_obj_t *card = add_card(p);
     add_label(card, LV_SYMBOL_EYE_OPEN "  Every part here only listens", C_MUTED, F12);
     for (int i = 0; i < N_PARTS; i++) {
@@ -2071,6 +2079,7 @@ static void build_zb(lv_obj_t *p)
 {
     lv_obj_set_scrollable(p, true); /* the list grows with every network heard */
     lv_obj_set_scroll_dir(p, LV_DIR_VER);
+    lv_obj_set_clickable(p, true); /* or a drag finds no page to scroll */
     lv_obj_t *card = add_card(p);
     lv_obj_t *top = add_flex(card, LV_FLEX_FLOW_ROW);
     lv_obj_set_width(top, LV_PCT(100));
