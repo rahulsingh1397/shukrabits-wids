@@ -1392,6 +1392,41 @@ static void demo_fill(ui_model_t *m, int64_t now)
     m->track_found = s_trk_open;
     m->track_rssi = (int8_t)(-48 - (int)(tick % 9));
     m->track_ch = 6;
+
+    /* Bluetooth: counts and kinds only, as the real watcher hands over. */
+    m->ble_seen = true;
+    m->ble.devices = 17;
+    m->ble.has_fix = true;
+    for (int k = 0; k < WIDS_BLE_N_KINDS; k++) m->ble.rssi[k] = -128;
+    m->ble.now[WIDS_BLE_APPLE_AWAY] = 1;
+    m->ble.minutes[WIDS_BLE_APPLE_AWAY] = 6;
+    m->ble.now[WIDS_BLE_SAMSUNG_TAG] = 1;
+    m->ble.minutes[WIDS_BLE_SAMSUNG_TAG] = 14;
+    m->ble.now[WIDS_BLE_TILE] = 2;
+    m->ble.minutes[WIDS_BLE_TILE] = 38;
+
+    /* Zigbee/Thread while listening: noise is highest under Wi-Fi 1, 6 and 11. */
+    static const int8_t NOISE[WIDS_ZB_CHANNELS] = {-84, -79, -82, -90, -97, -86, -68, -74,
+                                                   -88, -96, -91, -83, -80, -93, -98, -99};
+    static const struct {
+        uint8_t ch, tech;
+        int8_t rssi;
+        uint32_t frames;
+    } NET[] = {{15, WIDS_ZB_ZIGBEE, -61, 148}, {25, WIDS_ZB_THREAD, -74, 37}, {20, WIDS_ZB_UNKNOWN, -88, 5}};
+    for (int i = 0; i < WIDS_ZB_CHANNELS; i++) {
+        m->zb.noise[i] = NOISE[i];
+        m->zb.rssi[i] = -128;
+    }
+    for (int i = 0; i < 3; i++) {
+        const int c = NET[i].ch - WIDS_ZB_CH_FIRST;
+        m->zb.nets[i] = (wids_zb_net_t){.pan = (uint16_t)(0x1000 + i), .channel = NET[i].ch, .tech = NET[i].tech,
+                                        .frames = NET[i].frames, .rssi = NET[i].rssi};
+        m->zb.frames[c] = NET[i].frames;
+        m->zb.rssi[c] = NET[i].rssi;
+    }
+    m->zb.n_nets = 3;
+    m->zb_ch = (uint8_t)(WIDS_ZB_CH_FIRST + tick % WIDS_ZB_CHANNELS);
+    m->zb_seq = tick;
 }
 
 static void snap(int n)
@@ -1434,6 +1469,16 @@ static void snap_step(lv_timer_t *t)
     case 26: show_tab(TAB_ALERTS); break;
     case 27: snap(11); break;
     case 28:
+        s_demo_attack = false;
+        show_tab(TAB_BT);
+        break;
+    case 29: snap(12); break;
+    case 30:
+        show_tab(TAB_ZB);
+        s_zb_listen = true; /* the look only: the radio stays off in this mode */
+        break;
+    case 31: snap(13); break;
+    case 32:
         printf("SNAPEND\n");
         lv_timer_delete(t);
         break;
@@ -2075,10 +2120,12 @@ static void show_zb(const ui_model_t *m)
     static uint32_t shown = UINT32_MAX;
     static bool shown_listen, shown_failed;
     if (s_tab != TAB_ZB) return;
+#if !CONFIG_WIDS_UI_SNAPSHOT /* there the radio stays off */
     if (s_zb_listen && !wids_zb_listening()) { /* the radio refused to start */
         s_zb_listen = false;
         s_zb_failed = true;
     }
+#endif
     if (m->zb_seq == shown && s_zb_listen == shown_listen && s_zb_failed == shown_failed) return;
     shown = m->zb_seq;
     shown_listen = s_zb_listen;
