@@ -111,7 +111,7 @@ static bool radio_on(void)
         return false;
     }
     esp_ieee802154_set_rx_when_idle(true);
-    wids_zb_init(&s_zb); /* figures count from when the screen was opened */
+    wids_zb_init(&s_zb); /* figures count from when Listen was pressed */
     xQueueReset(s_q);
     ESP_LOGI(TAG, "listening: channels 11-26, %d ms each; automatic acknowledgements off, nothing is sent; "
                   "Wi-Fi hears nothing until you press Stop or leave the page", DWELL_MS);

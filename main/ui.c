@@ -38,7 +38,6 @@ static const char *TAG = "ui";
 #define N_APS 8    /* strongest networks on the Wi-Fi tab */
 #define N_CHANNELS 13 /* 2.4 GHz channels 1-13 in the Wi-Fi tab's chart */
 #define N_BT_ROWS 4   /* tracker kinds on the Bluetooth screen */
-#define N_ZB_ROWS 3   /* networks on the Zigbee screen */
 
 /* Bluetooth rows on the alert list, next to the Wi-Fi detector's
  * wids_ev_kind_t values (well clear of them). */
@@ -1412,19 +1411,20 @@ static void demo_fill(ui_model_t *m, int64_t now)
         uint8_t ch, tech;
         int8_t rssi;
         uint32_t frames;
-    } NET[] = {{15, WIDS_ZB_ZIGBEE, -61, 148}, {25, WIDS_ZB_THREAD, -74, 37}, {20, WIDS_ZB_UNKNOWN, -88, 5}};
+    } NET[] = {{15, WIDS_ZB_ZIGBEE, -61, 148}, {25, WIDS_ZB_THREAD, -74, 37}, {20, WIDS_ZB_UNKNOWN, -88, 5},
+               {11, WIDS_ZB_ZIGBEE, -83, 12}, {26, WIDS_ZB_THREAD, -90, 3}};
     for (int i = 0; i < WIDS_ZB_CHANNELS; i++) {
         m->zb.noise[i] = NOISE[i];
         m->zb.rssi[i] = -128;
     }
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 5; i++) {
         const int c = NET[i].ch - WIDS_ZB_CH_FIRST;
         m->zb.nets[i] = (wids_zb_net_t){.pan = (uint16_t)(0x1000 + i), .channel = NET[i].ch, .tech = NET[i].tech,
                                         .frames = NET[i].frames, .rssi = NET[i].rssi};
         m->zb.frames[c] = NET[i].frames;
         m->zb.rssi[c] = NET[i].rssi;
     }
-    m->zb.n_nets = 3;
+    m->zb.n_nets = 5;
     m->zb_ch = (uint8_t)(WIDS_ZB_CH_FIRST + tick % WIDS_ZB_CHANNELS);
     m->zb_seq = tick;
 }
@@ -1478,7 +1478,9 @@ static void snap_step(lv_timer_t *t)
         s_zb_listen = true; /* the look only: the radio stays off in this mode */
         break;
     case 31: snap(13); break;
-    case 32:
+    case 32: lv_obj_scroll_to_y(s_page[TAB_ZB], LV_COORD_MAX, LV_ANIM_OFF); break;
+    case 33: snap(14); break;
+    case 34:
         printf("SNAPEND\n");
         lv_timer_delete(t);
         break;
@@ -1966,7 +1968,9 @@ static void show_bt(const ui_model_t *m)
 /* Zigbee/Thread: the radio runs only after Listen is pressed, and stops on
  * Stop or when the page is left, because while it runs Wi-Fi hears nothing. */
 static lv_obj_t *s_zb_head, *s_zb_btn, *s_zb_btn_lbl, *s_zb_strip, *s_zb_now, *s_zb_note;
-static lv_obj_t *s_zb_tag[N_ZB_ROWS], *s_zb_info[N_ZB_ROWS];
+static lv_obj_t *s_zb_list;          /* the networks, drawn (see zb_list_draw) */
+static uint8_t s_zb_order[WIDS_ZB_NETS]; /* active networks, busiest first */
+static int s_zb_rows;
 static uint32_t s_zb_seq_at_press; /* no update since then: still starting */
 static bool s_zb_failed;           /* the radio refused to start (see the log) */
 
@@ -2059,8 +2063,14 @@ static void on_zb_btn(lv_event_t *e)
     show_zb(&s_view);
 }
 
+#define ZB_ROW_H 22     /* one network in the list */
+#define ZB_ACTIVE_S 600 /* a network not heard for 10 min drops off the list */
+static void zb_list_draw(lv_event_t *e);
+
 static void build_zb(lv_obj_t *p)
 {
+    lv_obj_set_scrollable(p, true); /* the list grows with every network heard */
+    lv_obj_set_scroll_dir(p, LV_DIR_VER);
     lv_obj_t *card = add_card(p);
     lv_obj_t *top = add_flex(card, LV_FLEX_FLOW_ROW);
     lv_obj_set_width(top, LV_PCT(100));
@@ -2076,6 +2086,7 @@ static void build_zb(lv_obj_t *p)
     lv_obj_set_style_shadow_width(s_zb_btn, 0, 0);
     lv_obj_add_event_cb(s_zb_btn, on_zb_btn, LV_EVENT_CLICKED, NULL);
     s_zb_btn_lbl = add_label(s_zb_btn, "", C_BG, F12);
+    s_zb_note = add_line_label(card, C_MUTED, F12); /* up here, so it never scrolls away */
 
     s_zb_strip = add_box(card);
     lv_obj_set_size(s_zb_strip, LV_PCT(100), ZB_DOT_H + ZB_BAR_H + 3 + ZB_BAND_H);
@@ -2091,18 +2102,9 @@ static void build_zb(lv_obj_t *p)
     lv_obj_t *list = add_card(p);
     lv_obj_set_style_pad_row(list, 3, 0);
     add_label(list, "Networks heard", C_MUTED, F12);
-    for (int i = 0; i < N_ZB_ROWS; i++) {
-        lv_obj_t *r = add_flex(list, LV_FLEX_FLOW_ROW);
-        lv_obj_set_width(r, LV_PCT(100));
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(r, 5, 0);
-        s_zb_tag[i] = add_pill(r);
-        lv_obj_set_style_pad_hor(s_zb_tag[i], 5, 0);
-        s_zb_info[i] = add_line_label(r, C_TEXT, F12);
-        lv_obj_set_width(s_zb_info[i], 1);
-        lv_obj_set_flex_grow(s_zb_info[i], 1);
-    }
-    s_zb_note = add_line_label(list, C_MUTED, F12);
+    s_zb_list = add_box(list);
+    lv_obj_set_size(s_zb_list, LV_PCT(100), ZB_ROW_H);
+    lv_obj_add_event_cb(s_zb_list, zb_list_draw, LV_EVENT_DRAW_MAIN, NULL);
 }
 
 static const char *zb_tech_name(uint8_t t)
@@ -2113,6 +2115,58 @@ static const char *zb_tech_name(uint8_t t)
 static uint32_t zb_tech_color(uint8_t t)
 {
     return t == WIDS_ZB_ZIGBEE ? C_ACCENT : t == WIDS_ZB_THREAD ? C_GREEN : C_GRAY;
+}
+
+/* Drawn, not built from labels: 16 rows of objects would not fit in the
+ * screen memory. Each row: a tag pill, then channel, strength and count. */
+static void zb_list_draw(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &a);
+    const int32_t lh = lv_font_get_line_height(F12);
+    const int32_t pad = (ZB_ROW_H - lh - 4) / 2;
+    lv_draw_label_dsc_t t;
+    if (!s_zb_rows) {
+        lv_draw_label_dsc_init(&t);
+        t.text = s_zb_listen ? "None heard yet" : "None heard";
+        t.font = F12;
+        t.color = lv_color_hex(C_MUTED);
+        const lv_area_t row = {a.x1, a.y1 + pad + 2, a.x2, a.y1 + pad + 1 + lh};
+        lv_draw_label(layer, &t, &row);
+        return;
+    }
+    for (int i = 0; i < s_zb_rows; i++) {
+        const wids_zb_net_t *net = &s_view.zb.nets[s_zb_order[i]];
+        const char *name = zb_tech_name(net->tech);
+        const uint32_t c = zb_tech_color(net->tech);
+        lv_point_t sz;
+        lv_text_get_size(&sz, name, F12, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+        const int32_t y = a.y1 + i * ZB_ROW_H + pad;
+        const lv_area_t pill = {a.x1, y, a.x1 + sz.x + 9, y + lh + 3};
+        lv_draw_rect_dsc_t r;
+        lv_draw_rect_dsc_init(&r);
+        r.bg_color = lv_color_hex(c);
+        r.bg_opa = LV_OPA_20;
+        r.radius = LV_RADIUS_CIRCLE;
+        lv_draw_rect(layer, &r, &pill);
+        lv_draw_label_dsc_init(&t);
+        t.text = name;
+        t.font = F12;
+        t.color = lv_color_hex(c);
+        t.align = LV_TEXT_ALIGN_CENTER;
+        const lv_area_t tag = {pill.x1, y + 2, pill.x2, y + 1 + lh};
+        lv_draw_label(layer, &t, &tag);
+        char buf[48];
+        snprintf(buf, sizeof buf, "ch %u, %d dBm, %" PRIu32 " msgs", net->channel, net->rssi, net->frames);
+        lv_draw_label_dsc_init(&t);
+        t.text = buf;
+        t.text_local = 1; /* buf is gone by the time the row is drawn */
+        t.font = F12;
+        t.color = lv_color_hex(C_TEXT);
+        const lv_area_t info = {pill.x2 + 6, y + 2, a.x2, y + 1 + lh};
+        lv_draw_label(layer, &t, &info);
+    }
 }
 
 static void show_zb(const ui_model_t *m)
@@ -2135,16 +2189,22 @@ static void show_zb(const ui_model_t *m)
     set_text(s_zb_btn_lbl, s_zb_listen ? "Stop" : "Listen");
     set_bg(s_zb_btn, s_zb_listen ? C_AMBER : C_ACCENT);
 
-    int order[WIDS_ZB_NETS];
-    const int nn = z->n_nets < WIDS_ZB_NETS ? z->n_nets : WIDS_ZB_NETS;
-    for (int i = 0; i < nn; i++) {
-        int j = i; /* insertion sort, busiest first */
-        while (j > 0 && z->nets[order[j - 1]].frames < z->nets[i].frames) {
-            order[j] = order[j - 1];
+    /* Active networks: heard within ZB_ACTIVE_S of the newest message (the
+     * list also starts empty at every Listen). Busiest first. */
+    const int n_all = z->n_nets < WIDS_ZB_NETS ? z->n_nets : WIDS_ZB_NETS;
+    uint32_t newest = 0;
+    for (int i = 0; i < n_all; i++) newest = LV_MAX(newest, z->nets[i].last_s);
+    int nn = 0;
+    for (int i = 0; i < n_all; i++) {
+        if (newest - z->nets[i].last_s > ZB_ACTIVE_S) continue;
+        int j = nn++; /* insertion sort */
+        while (j > 0 && z->nets[s_zb_order[j - 1]].frames < z->nets[i].frames) {
+            s_zb_order[j] = s_zb_order[j - 1];
             j--;
         }
-        order[j] = i;
+        s_zb_order[j] = (uint8_t)i;
     }
+    s_zb_rows = nn;
     int known = 0, busy = 0, noisy = 0;
     for (int i = 0; i < WIDS_ZB_CHANNELS; i++) {
         if (z->noise[i] == -128) continue;
@@ -2169,19 +2229,12 @@ static void show_zb(const ui_model_t *m)
     else buf[0] = '\0';
     set_text(s_zb_now, buf);
 
-    for (int i = 0; i < N_ZB_ROWS; i++) {
-        set_shown(s_zb_tag[i], i < nn);
-        if (i < nn) {
-            const wids_zb_net_t *net = &z->nets[order[i]];
-            set_text(s_zb_tag[i], zb_tech_name(net->tech));
-            set_fg(s_zb_tag[i], zb_tech_color(net->tech));
-            set_bg(s_zb_tag[i], zb_tech_color(net->tech));
-            snprintf(buf, sizeof buf, "ch %u, %d dBm, %" PRIu32 " msgs", net->channel, net->rssi, net->frames);
-            set_text(s_zb_info[i], buf);
-        } else {
-            set_text(s_zb_info[i], i ? "" : s_zb_listen ? "None heard yet" : "None heard");
-        }
+    static int list_rows = 1;
+    if (LV_MAX(nn, 1) != list_rows) {
+        list_rows = LV_MAX(nn, 1);
+        lv_obj_set_height(s_zb_list, ZB_ROW_H * list_rows);
     }
+    lv_obj_invalidate(s_zb_list);
     set_text(s_zb_note, s_zb_listen ? "Wi-Fi watching is paused" : "Listen pauses Wi-Fi watching");
     set_fg(s_zb_note, s_zb_listen ? C_AMBER : C_MUTED);
     lv_obj_invalidate(s_zb_strip);
