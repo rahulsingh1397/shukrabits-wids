@@ -9,7 +9,7 @@ WARN    := -std=c11 -Wall -Wextra -Wshadow -Wconversion -Wno-sign-conversion -We
 INC     := -I$(CORE)/include -I../../tools
 SAN     := -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer
 
-all: test_core test_nmea test_ble test_zb pcap_replay_san make_fixtures
+all: test_core test_nmea test_ble test_zb test_ir pcap_replay_san make_fixtures
 
 test_core: test_core.c $(SRCS)
 	$(CC) $(WARN) $(SAN) $(INC) -o $@ $^
@@ -21,6 +21,9 @@ test_ble: test_ble.c $(CORE)/wids_ble.c
 	$(CC) $(WARN) $(SAN) $(INC) -o $@ $^ -lm
 
 test_zb: test_zb.c $(CORE)/wids_zb.c
+	$(CC) $(WARN) $(SAN) $(INC) -o $@ $^
+
+test_ir: test_ir.c $(CORE)/wids_ir.c
 	$(CC) $(WARN) $(SAN) $(INC) -o $@ $^
 
 pcap_replay_san: ../../tools/pcap_replay.c $(SRCS)
@@ -37,6 +40,7 @@ check: all
 	./test_nmea
 	./test_ble
 	./test_zb
+	./test_ir
 	./make_fixtures
 	@echo "--- replay: benign (expect burst, no attack)"
 	./pcap_replay_san fixture_benign.pcap | tee out_benign.txt
@@ -53,6 +57,6 @@ check: all
 	@echo "ALL HOST CHECKS PASSED"
 
 clean:
-	rm -f test_core test_nmea test_ble test_zb pcap_replay pcap_replay_san make_fixtures *.pcap out_*.txt
+	rm -f test_core test_nmea test_ble test_zb test_ir pcap_replay pcap_replay_san make_fixtures *.pcap out_*.txt
 
 .PHONY: all check clean replay

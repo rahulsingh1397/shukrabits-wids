@@ -4,6 +4,7 @@ managed_components/
 test/host/test_core
 test/host/test_ble
 test/host/test_zb
+test/host/test_ir
 test/host/test_nmea
 test/host/pcap_replay
 test/host/pcap_replay_san

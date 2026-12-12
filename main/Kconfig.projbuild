@@ -254,6 +254,28 @@ menu "C6 WIDS node"
             use, only while its screen is open. Automatic acknowledgements are
             switched off, so the radio never answers anything it hears.
 
+    config WIDS_IR
+        bool "Infrared remote: learn, send, TV off"
+        default y
+        help
+            A KY-022 (VS1838B) receiver learns codes from your own remotes, and
+            an IR LED driven by an NPN transistor sends them back, or sends the
+            power code of the big TV brands. The LED lights only when a button
+            on the Infrared screen is tapped; the receiver listens only while
+            Learn waits for a remote.
+
+    config WIDS_IR_RX
+        int "IR receiver GPIO (KY-022 S pin)"
+        depends on WIDS_IR
+        range 0 30
+        default 4
+
+    config WIDS_IR_TX
+        int "IR LED GPIO (to the transistor's base through 1 kOhm)"
+        depends on WIDS_IR
+        range 0 30
+        default 5
+
     menu "Display (MSP2834: 2.8in ILI9341V + FT6336G touch)"
 
     config WIDS_DISPLAY

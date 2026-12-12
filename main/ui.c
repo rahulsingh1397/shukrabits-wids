@@ -13,7 +13,8 @@
  * short critical section; an LVGL timer copies it out four times a second and
  * changes only labels whose text changed, so the shared SPI bus stays quiet.
  * Touch switches tabs and picks a network to follow by its beacons; nothing
- * on screen can make a radio transmit.
+ * on screen can make a radio transmit. The one thing the screen can send is
+ * infrared light, from the Infrared page, and only when its buttons are tapped.
  */
 #include <inttypes.h>
 #include <math.h>
@@ -28,6 +29,7 @@
 #include "freertos/task.h"
 #include "wids_aptable.h"
 #include "wids_frame.h"
+#include "wids_ir.h"
 #include "wids_node.h"
 
 #if CONFIG_WIDS_DISPLAY
@@ -104,6 +106,7 @@ typedef struct {
     wids_zb_t zb;                     /* Zigbee/Thread watcher, while Listen is on */
     uint8_t zb_ch;                    /* the channel it listens on now */
     uint32_t zb_seq;                  /* +1 per update */
+    wids_ir_status_t ir;              /* infrared: last result and saved codes */
 } ui_model_t;
 
 static ui_model_t s_model = {.gps_link = -1};
@@ -354,6 +357,13 @@ void wids_ui_zb(const wids_zb_t *z, uint8_t channel)
     portEXIT_CRITICAL(&s_mux);
 }
 
+void wids_ui_ir(const wids_ir_status_t *s)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_model.ir = *s;
+    portEXIT_CRITICAL(&s_mux);
+}
+
 void wids_ui_radios(const char *nrf, const char *cc)
 {
     portENTER_CRITICAL(&s_mux);
@@ -364,27 +374,37 @@ void wids_ui_radios(const char *nrf, const char *cc)
 
 /* ------------------------------------------------------------ screen (LVGL task) */
 
-/* Night palette: deep navy with raised cards. Cyan marks what is live or can
- * be touched; green, amber and red mean OK, warning and attack. */
-#define C_BG 0x0a0e14
-#define C_CARD 0x131b26
-#define C_PRESS 0x1f2b3a /* a card under a finger */
-#define C_LINE 0x243244
-#define C_TEXT 0xe8eef5
-#define C_MUTED 0x8193a8
-#define C_ACCENT 0x22d3ee
-#define C_CHAN 0x2b3d52
+/* GhostESP-style palette (the colours of its web page, tuned for this LCD):
+ * black page, near-black cards with a 1 px grey outline, white text, and white
+ * for what can be pressed. Colour only carries meaning: green OK, amber
+ * warning, red attack. */
+#define C_BG 0x000000
+#define C_CARD 0x0a0a0a
+#define C_PRESS 0x1c1c22 /* a card under a finger */
+#define C_LINE 0x26262b  /* outlines: a touch brighter than GhostESP's, or the LCD shows them as black */
+#define C_TEXT 0xffffff
+#define C_MUTED 0xb3b3b8
+#define C_ACCENT 0xffffff
+#define C_RAISED 0x111114 /* a filled slot, a step above a card */
+#define C_CHAN 0x2a2a30   /* empty bars and icon tiles */
 #define C_GREEN 0x34d399
-#define C_AMBER 0xfbbf24
+#define C_AMBER 0xf59e0b
 #define C_RED 0xf43f5e
-#define C_GRAY 0x5b6b7f
+#define C_GRAY 0x76767d
 #define C_BRAND 0xf28c28 /* shukrabits brand orange */
 #define C_GRID 0x2e86ab /* GPS map: error circle */
 
-#define F12 (&lv_font_montserrat_12)
-#define F14 (&lv_font_montserrat_14)
-#define F20 (&lv_font_montserrat_20)
-#define F28 (&lv_font_montserrat_28)
+/* Space Grotesk Medium (GhostESP's and the shukrabits brand font), made by
+ * lv_font_conv into main/space_grotesk_*.c. Each falls back to Montserrat of
+ * the same size for the LV_SYMBOL_* icons, which Space Grotesk does not have. */
+LV_FONT_DECLARE(space_grotesk_12)
+LV_FONT_DECLARE(space_grotesk_14)
+LV_FONT_DECLARE(space_grotesk_20)
+LV_FONT_DECLARE(space_grotesk_28)
+#define F12 (&space_grotesk_12)
+#define F14 (&space_grotesk_14)
+#define F20 (&space_grotesk_20)
+#define F28 (&space_grotesk_28)
 
 #define SCR_W 240
 #define BAR_H 30                     /* status bar */
@@ -407,10 +427,10 @@ void wids_ui_radios(const char *nrf, const char *cc)
 
 /* Screens in swipe order: swipe left for the next one, right for the one
  * before (so right from Wi-Fi Guard goes home). */
-enum { TAB_HOME, TAB_ALERTS, TAB_WIFI, TAB_GPS, TAB_NFC, TAB_SUB, TAB_24, TAB_BT, TAB_ZB, TAB_RADIOS, N_TABS };
+enum { TAB_HOME, TAB_ALERTS, TAB_WIFI, TAB_GPS, TAB_NFC, TAB_SUB, TAB_24, TAB_BT, TAB_ZB, TAB_IR, TAB_RADIOS, N_TABS };
 static const char *const TAB_NAME[N_TABS] = {"",         "Wi-Fi Guard",    "Wi-Fi Scan",     "GPS Map",
                                              "NFC Read", "Sub-GHz Listen", "2.4 GHz Listen", "Bluetooth",
-                                             "Zigbee/Thread", "Device"};
+                                             "Zigbee/Thread", "Infrared", "Device"};
 
 enum { PART_NFC, PART_NRF, PART_CC, PART_GPS, PART_SD, N_PARTS };
 static const char *const PART_NAME[N_PARTS] = {"NFC reader", "NRF24, 2.4 GHz", "CC1101, sub-GHz", "GPS",
@@ -419,7 +439,35 @@ static const char *const PART_ICON[N_PARTS] = {LV_SYMBOL_SD_CARD, LV_SYMBOL_VOLU
                                                LV_SYMBOL_GPS, LV_SYMBOL_SAVE};
 
 static lv_obj_t *s_bar, *s_bar_icon, *s_bar_text, *s_beat, *s_brand, *s_netra;
-static lv_obj_t *s_page[N_TABS], *s_nav, *s_nav_title, *s_home_mood, *s_home_info;
+static lv_obj_t *s_page[N_TABS], *s_nav, *s_nav_title, *s_home_mood, *s_home_info, *s_bar_pill;
+/* Home: one card per mode, drawn on one object (11 tiles of objects cost
+ * screen memory the pool does not have). */
+static const struct {
+    const char *name, *nick, *code; /* code: the two letters on the tile's icon */
+    int tab;
+} TILE[] = {
+    {"Wi-Fi Guard", "Sentry", "WG", TAB_ALERTS}, {"Wi-Fi Scan", "Glance", "WS", TAB_WIFI},
+    {"Signal Hunt", "Focus", "SH", TAB_WIFI},     {"GPS Map", "Territory", "GP", TAB_GPS},
+    {"NFC Read", "Blink", "NF", TAB_NFC},         {"Device", "Lens", "DV", TAB_RADIOS},
+    {"Sub-GHz", "Murmur", "SG", TAB_SUB},         {"2.4 GHz", "Flicker", "24", TAB_24},
+    {"Bluetooth", "Shadow", "BT", TAB_BT},        {"Zigbee", "Hive", "ZB", TAB_ZB},
+    {"Infrared", "Beam", "IR", TAB_IR},
+};
+#define N_TILES ((int)(sizeof TILE / sizeof TILE[0]))
+/* Home does not scroll (scrolling looked choppy; the user chose switching
+ * over scrolling), so Netra's card and 6 rows of tiles must fit in HOME_H:
+ * 6 pad + 66 card + 6 gap + 6 x 31 tiles + 5 x 4 gaps + 4 pad = 288 of 290 px. */
+#define HOME_PAD 6 /* a little narrower than other pages, so names fit beside the icon */
+#define TILE_GAP 6     /* between the two columns */
+#define TILE_ROW_GAP 4 /* between rows */
+#define TILE_W ((SCR_W - 2 * HOME_PAD - TILE_GAP) / 2) /* two per row */
+#define TILE_H 31      /* two 15 px lines of text */
+#define TILE_ICON_W 24 /* the two-letter icon tile */
+#define TILE_ICON_H 22
+#define TILE_TEXT_X (5 + TILE_ICON_W + 5) /* names start here, 74 px wide */
+static lv_obj_t *s_home_grid;
+static char s_tile_sub[N_TILES][24]; /* each tile's second line, as last drawn */
+static int s_tile_pressed = -1;
 static int s_tab;
 static lv_obj_t *s_kchart, *s_kval, *s_warn_line, *s_alert_empty;
 static lv_obj_t *s_alert_row[N_ALERT_ROWS], *s_alert_t1[N_ALERT_ROWS], *s_alert_t2[N_ALERT_ROWS];
@@ -442,6 +490,7 @@ static ui_model_t s_view; /* the LVGL task's copy of s_model */
 static void show_listen(const ui_model_t *m);
 static void show_bt(const ui_model_t *m);
 static void show_zb(const ui_model_t *m);
+static void show_ir(const ui_model_t *m);
 static bool s_zb_listen; /* Listen pressed on the Zigbee page */
 
 /* Calm when all is well (state colour on a dark bar), loud on attack (the
@@ -903,6 +952,7 @@ static void show_bar(const ui_model_t *m)
     set_text(s_bar_text, STATE[st].text);
     set_fg(s_bar_icon, STATE[st].fg);
     set_fg(s_bar_text, STATE[st].fg);
+    set_bg(s_bar_pill, STATE[st].fg); /* the chip's faint wash */
     set_fg(s_brand, st == 2 ? 0xffffff : C_BRAND); /* orange would vanish on the red bar */
     set_bg(s_beat, st == 2 ? 0xffffff : C_ACCENT);
     lv_anim_delete(s_bar, anim_bg_opa);
@@ -919,7 +969,7 @@ static void show_bar(const ui_model_t *m)
         lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
         lv_anim_start(&a);
     } else {
-        set_bg(s_bar, C_CARD);
+        set_bg(s_bar, C_BG);
         lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, 0);
     }
 }
@@ -980,6 +1030,26 @@ static void show_home(const ui_model_t *m)
     else snprintf(gps, sizeof gps, "%s", m->gps_link == 2 ? "GPS searching" : m->gps_link < 0 ? "Waiting for GPS" : "No GPS data");
     snprintf(buf, sizeof buf, "%d alert%s, %u networks\n%s", m->n_alerts, m->n_alerts == 1 ? "" : "s", m->n_aps, gps);
     set_text(s_home_info, buf);
+
+    /* Tile second lines: a live number where there is one, else the nickname. */
+    char sub[N_TILES][24];
+    for (int i = 0; i < N_TILES; i++) snprintf(sub[i], sizeof sub[i], "%s", TILE[i].nick);
+    snprintf(sub[0], sizeof sub[0], "%d alert%s", m->n_alerts, m->n_alerts == 1 ? "" : "s");
+    snprintf(sub[1], sizeof sub[1], "%u found", m->n_aps);
+    if (m->fix) snprintf(sub[3], sizeof sub[3], "%d satellites", m->sats_used);
+    else snprintf(sub[3], sizeof sub[3], "%s", m->gps_link == 2 ? "searching" : "no GPS");
+    int codes = 0;
+    for (int i = 0; i < WIDS_IR_SLOTS; i++) codes += m->ir.slot[i][0] != 0;
+    snprintf(sub[10], sizeof sub[10], "%d code%s", codes, codes == 1 ? "" : "s");
+    lv_area_t a;
+    lv_obj_get_coords(s_home_grid, &a);
+    for (int i = 0; i < N_TILES; i++) { /* redraw only the tiles that changed */
+        if (!strcmp(sub[i], s_tile_sub[i])) continue;
+        memcpy(s_tile_sub[i], sub[i], sizeof sub[i]);
+        const int32_t x = a.x1 + (i % 2) * (TILE_W + TILE_GAP), y = a.y1 + (i / 2) * (TILE_H + TILE_ROW_GAP);
+        lv_area_t r = {x, y, x + TILE_W - 1, y + TILE_H - 1};
+        lv_obj_invalidate_area(s_home_grid, &r);
+    }
 }
 
 static void show_alerts(const ui_model_t *m, int64_t now)
@@ -1286,11 +1356,6 @@ static void close_tracker(void)
 }
 
 /* A tile on the home screen opens its mode. */
-static void on_tile(lv_event_t *e)
-{
-    show_tab((int)(intptr_t)lv_event_get_user_data(e));
-}
-
 static void on_ap(lv_event_t *e)
 {
     const int i = s_ap_first + (int)(intptr_t)lv_event_get_user_data(e); /* row -> network */
@@ -1434,6 +1499,9 @@ static void demo_fill(ui_model_t *m, int64_t now)
     m->zb.n_nets = 5;
     m->zb_ch = (uint8_t)(WIDS_ZB_CH_FIRST + tick % WIDS_ZB_CHANNELS);
     m->zb_seq = tick;
+    m->ir = (wids_ir_status_t){.note = "Saved NEC 4/8 in slot 2"};
+    static const char *const IR_DEMO[WIDS_IR_SLOTS] = {"Samsung", "NEC", "Sony", "Raw"};
+    for (int i = 0; i < WIDS_IR_SLOTS; i++) snprintf(m->ir.slot[i], sizeof m->ir.slot[i], "%s", IR_DEMO[i] ? IR_DEMO[i] : "");
 }
 
 static void snap(int n)
@@ -1487,7 +1555,11 @@ static void snap_step(lv_timer_t *t)
     case 31: snap(13); break;
     case 32: lv_obj_scroll_to_y(s_page[TAB_ZB], LV_COORD_MAX, LV_ANIM_OFF); break;
     case 33: snap(14); break;
-    case 34:
+    case 34: show_tab(TAB_IR); break;
+    case 35: snap(15); break;
+    case 36: lv_obj_scroll_to_y(s_page[TAB_IR], LV_COORD_MAX, LV_ANIM_OFF); break;
+    case 37: snap(16); break;
+    case 38:
         printf("SNAPEND\n");
         lv_timer_delete(t);
         break;
@@ -1513,6 +1585,7 @@ static void refresh(lv_timer_t *t)
     show_listen(&s_view);
     show_bt(&s_view);
     show_zb(&s_view);
+    show_ir(&s_view);
     show_live(&s_view, now);
     show_alerts(&s_view, now);
     show_wifi(&s_view);
@@ -1566,17 +1639,22 @@ static lv_obj_t *add_card(lv_obj_t *parent)
     lv_obj_set_style_bg_color(c, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(c, 12, 0);
+    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_border_color(c, lv_color_hex(C_LINE), 0);
     lv_obj_set_style_pad_all(c, 8, 0);
     lv_obj_set_style_pad_row(c, 4, 0);
     return c;
 }
 
-/* A rounded chip: coloured text on a faint wash of the same colour. */
+/* A rounded chip: coloured text on a faint wash of the same colour, inside a
+ * grey outline. */
 static lv_obj_t *add_pill(lv_obj_t *parent)
 {
     lv_obj_t *l = add_label(parent, "", C_GRAY, F12);
     lv_obj_set_style_radius(l, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(l, LV_OPA_20, 0);
+    lv_obj_set_style_border_width(l, 1, 0);
+    lv_obj_set_style_border_color(l, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_opa(l, LV_OPA_10, 0);
     lv_obj_set_style_bg_color(l, lv_color_hex(C_GRAY), 0);
     lv_obj_set_style_pad_hor(l, 8, 0);
     lv_obj_set_style_pad_ver(l, 2, 0);
@@ -1669,6 +1747,8 @@ static void build_alerts(lv_obj_t *p)
     lv_obj_set_style_bg_color(s_alert_empty, lv_color_hex(C_CARD), 0);
     lv_obj_set_style_bg_opa(s_alert_empty, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_alert_empty, 12, 0);
+    lv_obj_set_style_border_width(s_alert_empty, 1, 0);
+    lv_obj_set_style_border_color(s_alert_empty, lv_color_hex(C_LINE), 0);
     add_label(s_alert_empty, LV_SYMBOL_OK, C_GREEN, F20);
     lv_obj_t *words2 = add_flex(s_alert_empty, LV_FLEX_FLOW_COLUMN);
     add_label(words2, "No attacks seen", C_TEXT, F14);
@@ -1733,6 +1813,8 @@ static void build_wifi(lv_obj_t *p)
         lv_obj_set_style_pad_hor(r, 8, 0);
         lv_obj_set_style_pad_column(r, 6, 0);
         lv_obj_set_style_radius(r, 8, 0);
+        lv_obj_set_style_border_width(r, 1, 0);
+        lv_obj_set_style_border_color(r, lv_color_hex(C_LINE), 0);
         lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(r, lv_color_hex(C_CARD), 0);
         lv_obj_set_style_bg_color(r, lv_color_hex(C_PRESS), LV_STATE_PRESSED);
@@ -1768,6 +1850,8 @@ static void build_tracker(lv_obj_t *scr)
     lv_obj_set_style_pad_hor(s_mine_btn, 8, 0);
     lv_obj_set_style_pad_ver(s_mine_btn, 6, 0);
     lv_obj_set_style_shadow_width(s_mine_btn, 0, 0);
+    lv_obj_set_style_border_width(s_mine_btn, 1, 0); /* off: an outlined button, like GhostESP's second button */
+    lv_obj_set_style_border_color(s_mine_btn, lv_color_hex(C_LINE), 0);
     lv_obj_add_event_cb(s_mine_btn, on_mine, LV_EVENT_CLICKED, NULL);
     s_mine_lbl = add_label(s_mine_btn, "", C_TEXT, F12);
     s_trk_info = add_label(s_trk, "", C_MUTED, F12);
@@ -2251,10 +2335,251 @@ static void show_zb(const ui_model_t *m)
 
 /* Home: Netra and what it sees, then one tile per mode. Planned modes are
  * shown greyed out and do nothing when tapped. */
+/* ------------------------------------------------------------ infrared */
+
+#define IR_BTN_H 30
+#define IR_SLOT_W ((SCR_W - 16 - 16 - 6) / 2) /* two slots per row */
+#define IR_GAP 6
+static lv_obj_t *s_ir_learn_lbl, *s_ir_note, *s_ir_grid;
+static lv_style_t s_ir_btn; /* shared by both buttons: one style, not one per button */
+static char s_ir_drawn[WIDS_IR_SLOTS][12]; /* slot names as last drawn */
+static int s_ir_pressed = -1;              /* slot under a finger */
+
+static void on_ir_learn(lv_event_t *e)
+{
+    (void)e;
+    if (s_view.ir.busy) return;
+    ESP_LOGI(TAG, "Infrared page: Learn tapped");
+    wids_ir_learn();
+}
+
+/* The six slots are drawn, not built from buttons: six buttons with labels
+ * took about 4 KB of screen memory. Which slot a finger is on comes from
+ * where it touched. */
+static int ir_slot_at(void)
+{
+    lv_point_t pt;
+    lv_area_t a;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    lv_obj_get_coords(s_ir_grid, &a);
+    const int col = LV_CLAMP(0, (pt.x - a.x1) / (IR_SLOT_W + IR_GAP), 1);
+    const int row = LV_CLAMP(0, (pt.y - a.y1) / (IR_BTN_H + IR_GAP), WIDS_IR_SLOTS / 2 - 1);
+    return row * 2 + col;
+}
+
+/* Tap sends, hold clears. A tap is SHORT_CLICKED, so letting go after a hold
+ * does not also send. */
+static void on_ir_slot(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_ir_pressed = code == LV_EVENT_PRESSED ? ir_slot_at() : -1;
+        lv_obj_invalidate(s_ir_grid);
+        return;
+    }
+    if (code != LV_EVENT_SHORT_CLICKED && code != LV_EVENT_LONG_PRESSED) return;
+    const int i = ir_slot_at();
+    if (s_view.ir.busy || !s_view.ir.slot[i][0]) return;
+    const bool hold = code == LV_EVENT_LONG_PRESSED;
+    ESP_LOGI(TAG, "Infrared page: slot %d %s", i + 1, hold ? "held" : "tapped");
+    if (hold) wids_ir_clear(i);
+    else wids_ir_send(i);
+}
+
+static void on_ir_tv(lv_event_t *e)
+{
+    (void)e;
+    if (s_view.ir.busy) return;
+    ESP_LOGI(TAG, "Infrared page: TV off tapped");
+    wids_ir_tv_off();
+}
+
+static void ir_grid_draw(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &a);
+    for (int i = 0; i < WIDS_IR_SLOTS; i++) {
+        const bool full = s_ir_drawn[i][0] != 0;
+        const lv_area_t r = {a.x1 + (i % 2) * (IR_SLOT_W + IR_GAP), a.y1 + (i / 2) * (IR_BTN_H + IR_GAP),
+                             a.x1 + (i % 2) * (IR_SLOT_W + IR_GAP) + IR_SLOT_W - 1,
+                             a.y1 + (i / 2) * (IR_BTN_H + IR_GAP) + IR_BTN_H - 1};
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.radius = 8;
+        d.bg_color = lv_color_hex(i == s_ir_pressed && full ? C_PRESS : full ? C_RAISED : C_BG);
+        d.border_color = lv_color_hex(C_LINE);
+        d.border_width = 1;
+        lv_draw_rect(layer, &d, &r);
+        char t[20];
+        snprintf(t, sizeof t, "%d  %.11s", i + 1, full ? s_ir_drawn[i] : "empty");
+        lv_draw_label_dsc_t l;
+        lv_draw_label_dsc_init(&l);
+        l.text = t;
+        l.text_local = 1; /* t is gone once this returns */
+        l.font = F12;
+        l.color = lv_color_hex(full ? C_TEXT : C_GRAY);
+        l.align = LV_TEXT_ALIGN_CENTER;
+        const int32_t pad = (IR_BTN_H - lv_font_get_line_height(F12)) / 2;
+        const lv_area_t ta = {r.x1, r.y1 + pad, r.x2, r.y2};
+        lv_draw_label(layer, &l, &ta);
+    }
+}
+
+/* A filled button with dark text, like Listen on the Zigbee page. */
+static lv_obj_t *add_button(lv_obj_t *parent, lv_event_cb_t cb, lv_event_code_t code, void *user, lv_obj_t **lbl)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_add_style(b, &s_ir_btn, 0);
+    lv_obj_add_event_cb(b, cb, code, user);
+    *lbl = lv_label_create(b); /* colour and font come from the button's style */
+    lv_label_set_text(*lbl, "");
+    lv_obj_center(*lbl);
+    return b;
+}
+
+static lv_obj_t *add_title_row(lv_obj_t *card, const char *title)
+{
+    lv_obj_t *row = add_flex(card, LV_FLEX_FLOW_ROW);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    add_label(row, title, C_TEXT, F14);
+    return row;
+}
+
+static void build_ir(lv_obj_t *p)
+{
+    lv_obj_set_scrollable(p, true); /* three cards: a little more than one screen */
+    lv_obj_set_scroll_dir(p, LV_DIR_VER);
+    lv_obj_set_clickable(p, true); /* or a drag finds no page to scroll */
+    lv_style_init(&s_ir_btn);
+    lv_style_set_height(&s_ir_btn, IR_BTN_H);
+    lv_style_set_radius(&s_ir_btn, 8);
+    lv_style_set_pad_hor(&s_ir_btn, 8);
+    lv_style_set_pad_ver(&s_ir_btn, 0);
+    lv_style_set_shadow_width(&s_ir_btn, 0);
+    lv_style_set_text_color(&s_ir_btn, lv_color_hex(C_BG));
+    lv_style_set_text_font(&s_ir_btn, F12);
+
+    lv_obj_t *card = add_card(p);
+    add_button(add_title_row(card, "Learn a code"), on_ir_learn, LV_EVENT_CLICKED, NULL, &s_ir_learn_lbl);
+    s_ir_note = add_label(card, "", C_MUTED, F12);
+    lv_obj_set_width(s_ir_note, LV_PCT(100)); /* wraps */
+
+    card = add_card(p);
+    add_label(card, "My codes: tap to send, hold to clear", C_MUTED, F12);
+    s_ir_grid = add_box(card);
+    lv_obj_set_size(s_ir_grid, LV_PCT(100), WIDS_IR_SLOTS / 2 * (IR_BTN_H + IR_GAP) - IR_GAP);
+    lv_obj_set_clickable(s_ir_grid, true);
+    lv_obj_add_event_cb(s_ir_grid, ir_grid_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(s_ir_grid, on_ir_slot, LV_EVENT_ALL, NULL); /* press, tap, hold, release */
+
+    card = add_card(p);
+    lv_obj_t *lbl;
+    add_button(add_title_row(card, "TV off"), on_ir_tv, LV_EVENT_CLICKED, NULL, &lbl);
+    lv_label_set_text(lbl, "Send");
+    char brands[96] = "Power code for ";
+    for (int i = 0; i < WIDS_IR_TV_OFF_N; i++) {
+        strncat(brands, WIDS_IR_TV_BRAND[i], sizeof brands - strlen(brands) - 1);
+        strncat(brands, i < WIDS_IR_TV_OFF_N - 2 ? ", " : i == WIDS_IR_TV_OFF_N - 2 ? " and " : ".",
+                sizeof brands - strlen(brands) - 1);
+    }
+    lv_obj_t *l = add_label(card, brands, C_MUTED, F12);
+    lv_obj_set_width(l, LV_PCT(100));
+    l = add_label(card, "Power is on/off on most sets: a TV that is off turns on.", C_MUTED, F12);
+    lv_obj_set_width(l, LV_PCT(100));
+}
+
+static void show_ir(const ui_model_t *m)
+{
+    if (s_tab != TAB_IR) return;
+    const wids_ir_status_t *s = &m->ir;
+    set_text(s_ir_learn_lbl, s->busy == 1 ? "Waiting..." : "Learn");
+    set_text(s_ir_note, s->note[0] ? s->note : "Infrared is switched off in this build");
+    if (memcmp(s_ir_drawn, s->slot, sizeof s_ir_drawn) != 0) { /* redraw only on a change */
+        memcpy(s_ir_drawn, s->slot, sizeof s_ir_drawn);
+        lv_obj_invalidate(s_ir_grid);
+    }
+}
+
+static int tile_at(void)
+{
+    lv_point_t pt;
+    lv_area_t a;
+    lv_indev_get_point(lv_indev_active(), &pt);
+    lv_obj_get_coords(s_home_grid, &a);
+    const int col = LV_CLAMP(0, (pt.x - a.x1) / (TILE_W + TILE_GAP), 1);
+    const int row = (pt.y - a.y1) / (TILE_H + TILE_ROW_GAP);
+    const int i = row * 2 + col;
+    return row >= 0 && i < N_TILES ? i : -1;
+}
+
+static void on_home_grid(lv_event_t *e)
+{
+    const lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        s_tile_pressed = code == LV_EVENT_PRESSED ? tile_at() : -1;
+        lv_obj_invalidate(s_home_grid);
+        return;
+    }
+    if (code != LV_EVENT_CLICKED) return;
+    const int i = tile_at();
+    if (i >= 0) show_tab(TILE[i].tab);
+}
+
+/* Each tile: outlined card, a two-letter icon tile, the mode's name and one
+ * line of what it sees (GhostESP's card menu, sized for this screen). */
+static void home_grid_draw(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(lv_event_get_target_obj(e), &a);
+    const int32_t lh = lv_font_get_line_height(F12);
+    for (int i = 0; i < N_TILES; i++) {
+        const int32_t x = a.x1 + (i % 2) * (TILE_W + TILE_GAP), y = a.y1 + (i / 2) * (TILE_H + TILE_ROW_GAP);
+        const lv_area_t r = {x, y, x + TILE_W - 1, y + TILE_H - 1};
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.radius = 10;
+        d.bg_color = lv_color_hex(i == s_tile_pressed ? C_PRESS : C_CARD);
+        d.border_color = lv_color_hex(C_LINE);
+        d.border_width = 1;
+        lv_draw_rect(layer, &d, &r);
+        const int32_t iy = y + (TILE_H - TILE_ICON_H) / 2;
+        const lv_area_t ic = {x + 5, iy, x + 5 + TILE_ICON_W - 1, iy + TILE_ICON_H - 1};
+        d.radius = 6;
+        d.bg_color = lv_color_hex(C_CHAN);
+        d.border_width = 0;
+        lv_draw_rect(layer, &d, &ic);
+        lv_draw_label_dsc_t l;
+        lv_draw_label_dsc_init(&l);
+        l.font = F12;
+        l.flag = LV_TEXT_FLAG_EXPAND; /* one line, never wrapped */
+        l.text = TILE[i].code;
+        l.color = lv_color_hex(C_TEXT);
+        l.align = LV_TEXT_ALIGN_CENTER;
+        const lv_area_t ca = {ic.x1, ic.y1 + (TILE_ICON_H - lh) / 2, ic.x2, ic.y1 + (TILE_ICON_H - lh) / 2 + lh};
+        lv_draw_label(layer, &l, &ca);
+        l.align = LV_TEXT_ALIGN_LEFT;
+        l.text = TILE[i].name;
+        const lv_area_t na = {x + TILE_TEXT_X, y + 1, r.x2 - 3, y + 1 + lh};
+        lv_draw_label(layer, &l, &na);
+        l.text = s_tile_sub[i][0] ? s_tile_sub[i] : TILE[i].nick;
+        l.color = lv_color_hex(C_GRAY);
+        const lv_area_t sa = {x + TILE_TEXT_X, y + 1 + lh, r.x2 - 3, y + 1 + 2 * lh};
+        lv_draw_label(layer, &l, &sa);
+    }
+}
+
 static void build_home(lv_obj_t *p)
 {
-    lv_obj_t *top = add_flex(p, LV_FLEX_FLOW_ROW);
-    lv_obj_set_width(top, LV_PCT(100));
+    lv_obj_set_style_pad_hor(p, HOME_PAD, 0);
+    lv_obj_set_style_pad_top(p, HOME_PAD, 0);
+    lv_obj_set_style_pad_bottom(p, 4, 0);
+    lv_obj_set_style_pad_row(p, 6, 0);
+    lv_obj_t *top = add_card(p);
+    lv_obj_set_style_pad_all(top, 4, 0); /* Netra fills the card's height */
+    lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(top, 10, 0);
     s_netra = lv_image_create(top);
@@ -2265,36 +2590,11 @@ static void build_home(lv_obj_t *p)
     s_home_mood = add_line_label(words, C_TEXT, F14);
     s_home_info = add_label(words, "", C_MUTED, F12);
 
-    lv_obj_t *grid = add_flex(p, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_width(grid, LV_PCT(100));
-    lv_obj_set_style_pad_row(grid, 6, 0); /* 5 rows of tiles under Netra */
-    lv_obj_set_style_pad_column(grid, 8, 0);
-    static const struct {
-        const char *name, *nick;
-        int tab; /* -1: not built yet */
-    } TILE[] = {
-        {"Wi-Fi Guard", "Sentry", TAB_ALERTS}, {"Wi-Fi Scan", "Glance", TAB_WIFI},     {"Signal Hunt", "Focus", TAB_WIFI},
-        {"GPS Map", "Territory", TAB_GPS},     {"NFC Read", "Blink", TAB_NFC},         {"Device", "Lens", TAB_RADIOS},
-        {"Sub-GHz", "Murmur", TAB_SUB},        {"2.4 GHz", "Flicker", TAB_24},         {"Bluetooth", "Shadow", TAB_BT},
-        {"Zigbee", "Hive", TAB_ZB},
-    };
-    for (size_t i = 0; i < sizeof TILE / sizeof TILE[0]; i++) {
-        const bool live = TILE[i].tab >= 0;
-        lv_obj_t *t = add_flex(grid, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_size(t, (SCR_W - 16 - 8) / 2, 36);
-        lv_obj_set_flex_align(t, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_hor(t, 10, 0);
-        lv_obj_set_style_radius(t, 10, 0);
-        lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
-        lv_obj_set_style_bg_color(t, lv_color_hex(C_CARD), 0);
-        if (live) {
-            lv_obj_set_style_bg_color(t, lv_color_hex(C_PRESS), LV_STATE_PRESSED);
-            lv_obj_set_clickable(t, true);
-            lv_obj_add_event_cb(t, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)TILE[i].tab);
-        }
-        add_label(t, TILE[i].name, live ? C_TEXT : C_MUTED, F14);
-        add_label(t, TILE[i].nick, live ? C_BRAND : C_GRAY, F12);
-    }
+    s_home_grid = add_box(p);
+    lv_obj_set_size(s_home_grid, LV_PCT(100), (N_TILES + 1) / 2 * (TILE_H + TILE_ROW_GAP) - TILE_ROW_GAP);
+    lv_obj_set_clickable(s_home_grid, true);
+    lv_obj_add_event_cb(s_home_grid, home_grid_draw, LV_EVENT_DRAW_MAIN, NULL);
+    lv_obj_add_event_cb(s_home_grid, on_home_grid, LV_EVENT_ALL, NULL); /* press, tap, release */
 }
 
 static void build_bar(lv_obj_t *scr)
@@ -2302,14 +2602,23 @@ static void build_bar(lv_obj_t *scr)
     s_bar = add_box(scr);
     lv_obj_set_size(s_bar, SCR_W, BAR_H);
     lv_obj_set_style_bg_opa(s_bar, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s_bar, lv_color_hex(C_CARD), 0);
+    lv_obj_set_style_bg_color(s_bar, lv_color_hex(C_BG), 0);
     lv_obj_set_style_border_side(s_bar, LV_BORDER_SIDE_BOTTOM, 0);
     lv_obj_set_style_border_width(s_bar, 1, 0);
     lv_obj_set_style_border_color(s_bar, lv_color_hex(C_LINE), 0);
-    s_bar_icon = add_label(s_bar, LV_SYMBOL_OK, C_GREEN, F14);
-    lv_obj_align(s_bar_icon, LV_ALIGN_LEFT_MID, 10, 0);
-    s_bar_text = add_label(s_bar, "All clear", C_GREEN, F14);
-    lv_obj_align(s_bar_text, LV_ALIGN_LEFT_MID, 32, 0);
+    s_bar_pill = add_flex(s_bar, LV_FLEX_FLOW_ROW); /* the state as a chip */
+    lv_obj_set_flex_align(s_bar_pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_radius(s_bar_pill, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(s_bar_pill, 1, 0);
+    lv_obj_set_style_border_color(s_bar_pill, lv_color_hex(C_LINE), 0);
+    lv_obj_set_style_bg_color(s_bar_pill, lv_color_hex(C_GREEN), 0);
+    lv_obj_set_style_bg_opa(s_bar_pill, LV_OPA_10, 0);
+    lv_obj_set_style_pad_hor(s_bar_pill, 8, 0);
+    lv_obj_set_style_pad_ver(s_bar_pill, 2, 0);
+    lv_obj_set_style_pad_column(s_bar_pill, 5, 0);
+    lv_obj_align(s_bar_pill, LV_ALIGN_LEFT_MID, 6, 0);
+    s_bar_icon = add_label(s_bar_pill, LV_SYMBOL_OK, C_GREEN, F12);
+    s_bar_text = add_label(s_bar_pill, "All clear", C_GREEN, F12);
     s_brand = add_label(s_bar, "shukrabits", C_BRAND, F14); /* the device's name */
     lv_obj_align(s_brand, LV_ALIGN_RIGHT_MID, -10, 0);
     s_beat = add_box(s_bar); /* heartbeat: pulses while frames arrive */
@@ -2365,6 +2674,7 @@ static void build(void)
     build_listen(s_page[TAB_SUB], WIDS_BAND_SUB);
     build_bt(s_page[TAB_BT]);
     build_zb(s_page[TAB_ZB]);
+    build_ir(s_page[TAB_IR]);
     build_radios(s_page[TAB_RADIOS]);
     build_tracker(scr);
     build_nav(scr);
@@ -2392,7 +2702,7 @@ void wids_ui_start(void)
     wids_display_backlight(CONFIG_WIDS_LCD_BRIGHTNESS);
     lv_mem_monitor_t mem;
     lv_mem_monitor(&mem);
-    ESP_LOGI(TAG, "UI on: home screen and 9 modes; screen memory %u of %u KB used", (unsigned)((mem.total_size - mem.free_size) / 1024),
+    ESP_LOGI(TAG, "UI on: home screen and 10 modes; screen memory %u of %u KB used", (unsigned)((mem.total_size - mem.free_size) / 1024),
              (unsigned)(mem.total_size / 1024));
 }
 

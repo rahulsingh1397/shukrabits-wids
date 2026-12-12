@@ -1116,6 +1116,12 @@ CONFIG_WIDS_BLE=y
 CONFIG_WIDS_BLE_SCAN_PCT=10
 # default:
 CONFIG_WIDS_ZB=y
+# default:
+CONFIG_WIDS_IR=y
+# default:
+CONFIG_WIDS_IR_RX=4
+# default:
+CONFIG_WIDS_IR_TX=5
 
 #
 # Display (MSP2834: 2.8in ILI9341V + FT6336G touch)

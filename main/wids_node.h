@@ -94,6 +94,30 @@ static inline void wids_zb_listen(bool on) { (void)on; }
 static inline bool wids_zb_listening(void) { return false; }
 #endif
 
+/* ir.c: infrared remote. One task runs one command at a time; the calls only
+ * queue a command, so the screen can call them. The LED lights only for
+ * wids_ir_send / wids_ir_tv_off; the receiver listens only during Learn. */
+#define WIDS_IR_SLOTS 6
+typedef struct {
+    uint8_t busy;                 /* 0 idle, 1 waiting for a remote, 2 sending */
+    uint32_t seq;                 /* +1 per change */
+    char note[64];                /* the last result, for the screen */
+    char slot[WIDS_IR_SLOTS][12]; /* "" empty, else the protocol: "NEC", "Raw" */
+} wids_ir_status_t;
+#if CONFIG_WIDS_IR
+void wids_ir_start(void);
+void wids_ir_learn(void);     /* wait up to 10 s for a remote; save its code in a free slot */
+void wids_ir_send(int slot);
+void wids_ir_tv_off(void);
+void wids_ir_clear(int slot);
+#else
+static inline void wids_ir_start(void) {}
+static inline void wids_ir_learn(void) {}
+static inline void wids_ir_send(int slot) { (void)slot; }
+static inline void wids_ir_tv_off(void) {}
+static inline void wids_ir_clear(int slot) { (void)slot; }
+#endif
+
 /* bus.c: the shared SPI and I2C buses, set up by whichever module asks first */
 #define WIDS_SPI_HOST SPI2_HOST
 #if CONFIG_WIDS_DISPLAY
@@ -145,6 +169,7 @@ void wids_ui_listen(int band, const int8_t *level, int n);
 void wids_ui_ble(const wids_ble_summary_t *s);       /* once a second */
 void wids_ui_ble_event(const wids_ble_event_t *ev);
 void wids_ui_zb(const wids_zb_t *z, uint8_t channel); /* while the Zigbee screen is open */
+void wids_ui_ir(const wids_ir_status_t *s);
 #else
 static inline void wids_ui_start(void) {}
 static inline void wids_ui_event(const wids_event_t *ev) { (void)ev; }
@@ -158,4 +183,5 @@ static inline void wids_ui_listen(int b, const int8_t *l, int n) { (void)b; (voi
 static inline void wids_ui_ble(const wids_ble_summary_t *s) { (void)s; }
 static inline void wids_ui_ble_event(const wids_ble_event_t *ev) { (void)ev; }
 static inline void wids_ui_zb(const wids_zb_t *z, uint8_t c) { (void)z; (void)c; }
+static inline void wids_ui_ir(const wids_ir_status_t *s) { (void)s; }
 #endif

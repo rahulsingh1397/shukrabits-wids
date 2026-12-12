@@ -15,7 +15,7 @@ from PIL import Image, ImageDraw
 
 SIZE = 56                 # pixels on the device
 K = SIZE * 10 / 120       # design units -> drawing pixels
-CARD = "#131B26"          # C_CARD in ui.c
+CARD = "#0A0A0A"          # C_CARD in ui.c
 INK, PAPER = "#222633", "#FCFBF5"
 GOLD, VIOLET, SIGNAL, RED, GREEN = "#F5B43C", "#7C5CF0", "#22D3EE", "#F43F5E", "#34D399"
 MOODS = ["calm", "wary", "alarm", "card", "stars", "proud"]  # order of NETRA_* in ui.c

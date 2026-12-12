@@ -320,5 +320,6 @@ void app_main(void)
     wids_sd_start();
     wids_ble_start();
     wids_zb_start();
+    wids_ir_start();
     wids_ui_start();
 }
